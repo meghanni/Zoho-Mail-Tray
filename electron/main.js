@@ -43,7 +43,8 @@ let accountShortcutsEnabled = false;
 let mailWindows = new Map();
 let managerWindow;
 let windowState = { width: 1180, height: 780, maximized: false };
-let saveWindowTimer;
+let accountWindowStates = new Map();
+let saveWindowTimers = new Map();
 
 function ensurePrivateDirectory(directory) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -153,37 +154,72 @@ function openExternal(value) {
   shell.openExternal(value).catch(error => console.error('Could not open external link:', error));
 }
 
-function sanitizeWindowState() {
+function sanitizeWindowState(state) {
   const displays = screen.getAllDisplays();
   const intersectsDisplay = displays.some(display => {
     const area = display.workArea;
-    return windowState.x < area.x + area.width && windowState.x + windowState.width > area.x &&
-      windowState.y < area.y + area.height && windowState.y + windowState.height > area.y;
+    return state.x < area.x + area.width && state.x + state.width > area.x &&
+      state.y < area.y + area.height && state.y + state.height > area.y;
   });
-  if (!Number.isFinite(windowState.width) || windowState.width < 720) windowState.width = 1180;
-  if (!Number.isFinite(windowState.height) || windowState.height < 520) windowState.height = 780;
-  if (!Number.isFinite(windowState.x) || !Number.isFinite(windowState.y) || !intersectsDisplay) {
+  if (!Number.isFinite(state.width) || state.width < 720) state.width = 1180;
+  if (!Number.isFinite(state.height) || state.height < 520) state.height = 780;
+  if (!Number.isFinite(state.x) || !Number.isFinite(state.y) || !intersectsDisplay) {
     const area = screen.getPrimaryDisplay().workArea;
-    windowState.x = Math.round(area.x + (area.width - windowState.width) / 2);
-    windowState.y = Math.round(area.y + (area.height - windowState.height) / 2);
+    state.x = Math.round(area.x + (area.width - state.width) / 2);
+    state.y = Math.round(area.y + (area.height - state.height) / 2);
   }
+  state.maximized = state.maximized === true;
+  return state;
+}
+
+function getAccountWindowState(id) {
+  return accountWindowStates.get(id) || windowState;
+}
+
+function saveWindowStates() {
+  saveJson(WINDOW_STATE_FILE, {
+    defaults: windowState,
+    accounts: Object.fromEntries(accountWindowStates)
+  });
 }
 
 function loadWindowState() {
+  let parsed = {};
   try {
-    windowState = { ...windowState, ...JSON.parse(fs.readFileSync(WINDOW_STATE_FILE, 'utf8')) };
+    parsed = JSON.parse(fs.readFileSync(WINDOW_STATE_FILE, 'utf8')) || {};
   } catch (_) {}
-  sanitizeWindowState();
+  // Migrate the old single-state format, which stored bounds at the top level.
+  if (parsed && typeof parsed === 'object' && Number.isFinite(parsed.x)) {
+    windowState = sanitizeWindowState({ ...windowState, ...parsed });
+  } else if (parsed && typeof parsed.defaults === 'object') {
+    windowState = sanitizeWindowState({ ...windowState, ...parsed.defaults });
+  } else {
+    windowState = sanitizeWindowState({ ...windowState });
+  }
+  if (parsed && parsed.accounts && typeof parsed.accounts === 'object') {
+    for (const [id, state] of Object.entries(parsed.accounts)) {
+      if (state && typeof state === 'object') {
+        accountWindowStates.set(id, sanitizeWindowState({ ...windowState, ...state }));
+      }
+    }
+  }
 }
 
-function scheduleSaveWindowState(window) {
-  clearTimeout(saveWindowTimer);
-  saveWindowTimer = setTimeout(() => {
-    if (window.isDestroyed() || window.isMaximized() || window.isMinimized()) return;
-    const bounds = window.getBounds();
-    windowState = { ...bounds, maximized: window.isMaximized() };
-    saveJson(WINDOW_STATE_FILE, windowState);
+function saveAccountWindowState(window, id) {
+  if (window.isDestroyed()) return;
+  const bounds = window.getNormalBounds();
+  accountWindowStates.set(id, { ...bounds, maximized: window.isMaximized() });
+  saveWindowStates();
+}
+
+function scheduleSaveWindowState(window, id) {
+  clearTimeout(saveWindowTimers.get(id));
+  const timer = setTimeout(() => {
+    saveWindowTimers.delete(id);
+    if (window.isDestroyed() || !window.isVisible() || window.isMaximized() || window.isMinimized()) return;
+    saveAccountWindowState(window, id);
   }, 250);
+  saveWindowTimers.set(id, timer);
 }
 
 function setWindowSecurity(window, accountId) {
@@ -202,8 +238,8 @@ function setWindowSecurity(window, accountId) {
         action: 'allow',
         overrideBrowserWindowOptions: {
           parent: window,
-          width: windowState.width,
-          height: windowState.height,
+          width: getAccountWindowState(accountId).width,
+          height: getAccountWindowState(accountId).height,
           minWidth: 720,
           minHeight: 520,
           show: true,
@@ -256,16 +292,24 @@ async function openAccount(id) {
   const existing = mailWindows.get(id);
   if (existing && !existing.isDestroyed()) {
     if (existing.isMinimized()) existing.restore();
+    let saved;
+    if (!existing.isVisible()) {
+      saved = getAccountWindowState(id);
+      if (existing.isMaximized()) existing.unmaximize();
+      existing.setBounds({ x: saved.x, y: saved.y, width: saved.width, height: saved.height });
+    }
     existing.show();
+    if (saved && saved.maximized) existing.maximize();
     existing.focus();
     return;
   }
 
+  const state = getAccountWindowState(id);
   const window = new BrowserWindow({
-    x: windowState.x,
-    y: windowState.y,
-    width: windowState.width,
-    height: windowState.height,
+    x: state.x,
+    y: state.y,
+    width: state.width,
+    height: state.height,
     minWidth: 720,
     minHeight: 520,
     show: false,
@@ -284,17 +328,25 @@ async function openAccount(id) {
   mailWindows.set(id, window);
   setWindowSecurity(window, id);
 
-  window.on('resize', () => scheduleSaveWindowState(window));
-  window.on('move', () => scheduleSaveWindowState(window));
+  window.on('resize', () => {
+    if (window.isVisible()) scheduleSaveWindowState(window, id);
+  });
+  window.on('move', () => {
+    if (window.isVisible()) scheduleSaveWindowState(window, id);
+  });
   window.on('maximize', () => {
-    windowState.maximized = true;
-    saveJson(WINDOW_STATE_FILE, windowState);
+    accountWindowStates.set(id, { ...getAccountWindowState(id), maximized: true });
+    saveWindowStates();
   });
   window.on('unmaximize', () => {
-    windowState.maximized = false;
-    scheduleSaveWindowState(window);
+    const current = getAccountWindowState(id);
+    accountWindowStates.set(id, { ...current, maximized: false });
+    scheduleSaveWindowState(window, id);
   });
   window.on('close', event => {
+    clearTimeout(saveWindowTimers.get(id));
+    saveWindowTimers.delete(id);
+    saveAccountWindowState(window, id);
     if (!isQuitting) {
       event.preventDefault();
       window.hide();
@@ -302,13 +354,17 @@ async function openAccount(id) {
     }
   });
   window.on('closed', () => {
+    clearTimeout(saveWindowTimers.get(id));
+    saveWindowTimers.delete(id);
     if (mailWindows.get(id) === window) mailWindows.delete(id);
     refreshTrayMenu();
   });
   window.webContents.on('did-finish-load', () => {
     if (!window.isDestroyed()) {
-      if (windowState.maximized) window.maximize();
+      const saved = getAccountWindowState(id);
+      window.setBounds({ x: saved.x, y: saved.y, width: saved.width, height: saved.height });
       window.show();
+      if (saved.maximized) window.maximize();
       window.focus();
     }
   });
@@ -517,6 +573,11 @@ function installIpcHandlers() {
     const previous = accounts;
     accounts = accounts.filter(account => account.id !== id);
     try { saveAccounts(); } catch (error) { accounts = previous; throw new Error(`Could not remove the account: ${error.message}`); }
+    clearTimeout(saveWindowTimers.get(id));
+    saveWindowTimers.delete(id);
+    if (accountWindowStates.delete(id)) {
+      try { saveWindowStates(); } catch (error) { console.error('Could not update saved window positions:', error); }
+    }
     registerAccountShortcuts();
     const window = mailWindows.get(id);
     if (window && !window.isDestroyed()) {
