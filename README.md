@@ -11,7 +11,7 @@ This is an independent community project. It is not made, supported, or endorsed
 Download the latest `zoho-mail-tray_*_amd64.deb` from the repository’s **Releases** page. In a terminal, move to the download directory and install it with:
 
 ```sh
-sudo apt install ./zoho-mail-tray_0.2.3_amd64.deb
+sudo apt install ./zoho-mail-tray_0.2.4_amd64.deb
 ```
 
 You can also open the downloaded `.deb` in Linux Mint’s software installer. The package can be installed over an earlier version. Launch **Zoho Mail Tray** from the applications menu.
