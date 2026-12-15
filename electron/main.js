@@ -467,7 +467,7 @@ function installIpcHandlers() {
     refreshTrayMenu();
     return { enabled: accountShortcutsEnabled, unavailable };
   });
-  ipcMain.handle('reorder_accounts', (_event, ids) => {
+  ipcMain.handle('reorder_accounts', (_event, { ids } = {}) => {
     if (!Array.isArray(ids) || ids.length !== accounts.length || new Set(ids).size !== accounts.length || ids.some(id => !accounts.some(account => account.id === id))) {
       throw new Error('The account order is invalid. Refresh and try again.');
     }
