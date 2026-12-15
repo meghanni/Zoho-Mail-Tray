@@ -1,7 +1,7 @@
 {
   "name": "zoho-mail-tray",
   "productName": "Zoho Mail Tray",
-  "version": "0.2.4",
+  "version": "0.2.6",
   "description": "A Linux tray app for Zoho Mail with separate account windows",
   "author": "Zoho Mail Tray contributors",
   "homepage": "https://mail.zoho.com",
